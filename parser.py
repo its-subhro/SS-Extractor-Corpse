@@ -14,36 +14,57 @@ Output schema:
     teamRank,                        # int
     playerRankInTeam                 # int 1-4
 }
+
+── Design note: None means "could not confidently read this field" ──────────
+Every _parse_* helper below returns None (not 0) when a field could not be
+read, instead of silently guessing 0. This matters because 0 is a common,
+completely valid stat value (0 assists, 0 revives, 0 knockdowns, etc.), so
+using 0 as a "missing" sentinel made it indistinguishable from a real zero
+and broke cross-screen fallback in merge() — a failed OCR read on the
+detailed screen would masquerade as a confirmed zero and block fallback to
+the summary screen, which often reads the same stat more reliably.
 """
 
 import re
+from typing import Optional
 
 
 # ── Helpers ───────────────────────────────────────────────────────────────────
 
-def _to_int(raw: str, default: int = 0) -> int:
+def _to_int(raw: str) -> Optional[int]:
     """
     Extract the first contiguous integer sequence from a raw OCR string.
+    Returns None if nothing could be read (caller decides the final default).
 
     Uses re.search instead of stripping all non-digits, so that a noisy
     result like '7 3' (where '7' is column-bleed and '3' is the real value)
     returns 7 (the first digit run) rather than 73 (all digits concatenated).
-    The caller (merge logic / cross-screen validation) can catch obvious
-    mismatches; the crop-boundary fixes in field_extractor prevent most bleed.
     """
     if not raw:
-        return default
+        return None
     m = re.search(r"\d+", raw)
-    return int(m.group(0)) if m else default
+    return int(m.group(0)) if m else None
 
 
-def _parse_kda(raw: str) -> tuple[int, int, int]:
+def _parse_kda(raw: str) -> tuple[Optional[int], Optional[int], Optional[int]]:
     """
-    Parse 'K/D/A' string → (kills, deaths, assists).
-    Handles partial results (e.g. '2/0' missing kills → kills=0).
+    Parse 'K/D/A' string → (kills, deaths, assists), each Optional[int].
+
+    Only the full 3-part case ('K/D/A') can be assigned with confidence.
+    If OCR only recovers 1 or 2 of the 3 numbers, there is no reliable way
+    to tell *which* digit(s) were dropped — assuming it's always the first
+    ("kills") digit, as earlier code did, silently mis-assigns values
+    whenever a different digit was actually the one missed (e.g. the
+    middle 'deaths' digit). Rather than guess, we return None for every
+    field in that case:
+      - kills / assists can still be recovered from the summary screen
+        in merge() (both appear there too).
+      - deaths has no other source and will fall back to 0 in merge(),
+        same as it would have under the old guess — but now it's an
+        honest "unknown" instead of a confidently-wrong assignment.
     """
     if not raw:
-        return 0, 0, 0
+        return None, None, None
 
     # Normalise: keep only digits and slashes
     cleaned = re.sub(r"[^0-9/]", "", raw)
@@ -51,26 +72,32 @@ def _parse_kda(raw: str) -> tuple[int, int, int]:
 
     if len(parts) == 3:
         return int(parts[0]), int(parts[1]), int(parts[2])
-    elif len(parts) == 2:
-        # Missing first digit (thin-font '1' not detected)
-        # deaths=parts[0], assists=parts[1]; kills unknown → default 0
-        return 0, int(parts[0]), int(parts[1])
-    elif len(parts) == 1:
-        return 0, int(parts[0]), 0
-    return 0, 0, 0
+
+    # 1 or 2 parts recovered: ambiguous which digit(s) were dropped — don't guess.
+    return None, None, None
 
 
-def _parse_survival_time(raw: str) -> int:
+def _parse_survival_time(raw: str) -> Optional[int]:
     """
     Parse "MM'SS\"" (or OCR variants) → minutes (int, truncated).
+    Returns None if nothing usable could be read.
 
     Known Tesseract quirks on Free Fire screenshots:
     - Two adjacent thin '1' digits are read as 'T' → "T'32\"" means "11'32\""
     - The apostrophe is sometimes dropped → "132\"" or "1132"
     - 3-digit result "132" means M'SS where leading minute digit was cut
+
+    NOTE — known unresolved ambiguity: a 3-digit result like "713" is
+    inherently ambiguous between "7'13"" (a perfectly normal single-digit
+    minute value) and "17'13"" with a dropped leading '1'. There is no
+    second on-screen source for survival time to cross-check against, so
+    this can't be fully disambiguated here. We keep the existing
+    single-digit-minute assumption since it's the more common case, but
+    this remains a known source of undercounting for 10-19 minute
+    survival times if a leading digit is dropped by OCR.
     """
     if not raw:
-        return 0
+        return None
 
     # Normalise: replace T/TI at the start (before apostrophe) with "11"
     # e.g. "T'32\"" → "11'32\""  |  "TI'32" → "11'32"
@@ -90,6 +117,7 @@ def _parse_survival_time(raw: str) -> int:
             return mins
 
     # 3-digit fallback: leading minute digit was cut → "132" = 1min 32s
+    # (see ambiguity note in the docstring above)
     if len(digits_only) == 3:
         mins = int(digits_only[0])
         secs = int(digits_only[1:])
@@ -98,18 +126,26 @@ def _parse_survival_time(raw: str) -> int:
 
     # Last resort: first number
     m2 = re.search(r"\d+", raw)
-    return int(m2.group(0)) if m2 else 0
+    return int(m2.group(0)) if m2 else None
 
 
-def _parse_headshot_rate(raw: str) -> float:
-    """Parse '100.00' or '0.00%' or similar → float (e.g. 100.0)."""
+def _parse_headshot_rate(raw: str) -> Optional[float]:
+    """Parse '100.00' or '0.00%' or similar → float (e.g. 100.0). None if unreadable."""
     if not raw:
-        return 0.0
+        return None
     m = re.search(r"\d+\.\d+", raw)
     if m:
         return float(m.group(0))
     digits = re.sub(r"[^0-9]", "", raw)
-    return float(digits) if digits else 0.0
+    return float(digits) if digits else None
+
+
+def _first_not_none(*values, default=0):
+    """Return the first value that is not None, else `default`."""
+    for v in values:
+        if v is not None:
+            return v
+    return default
 
 
 # ── Public API ────────────────────────────────────────────────────────────────
@@ -118,6 +154,8 @@ def parse_detailed(raw: dict) -> dict:
     """
     Parse raw OCR dict from a detailed (Screen B) image.
     Returns partial schema dict (no survivalTime — not on this screen).
+    Fields may be None where OCR could not confidently read them; merge()
+    resolves those against the summary screen where possible.
     """
     kills, deaths, assists = _parse_kda(raw.get("kda", ""))
     return {
@@ -139,6 +177,7 @@ def parse_summary(raw: dict) -> dict:
     """
     Parse raw OCR dict from a summary (Screen A) image.
     Returns partial schema dict (no detailed stats — not on this screen).
+    Fields may be None where OCR could not confidently read them.
     """
     return {
         "kills":        _to_int(raw.get("kills", "")),
@@ -153,23 +192,25 @@ def parse_summary(raw: dict) -> dict:
 def merge(detailed: dict, summary: dict, player_rank: int) -> dict:
     """
     Merge detailed + summary parsed dicts into the final JSON schema.
-    Detailed screen is the authority for overlapping fields (kills, assists,
-    damage, revival) except survivalTime which only comes from summary.
-    playerRankInTeam comes from blue-row geometry (Step 1).
+    Detailed screen is the preferred source for overlapping fields (kills,
+    assists, damage, revival, teamRank), falling back to the summary screen
+    only when the detailed screen genuinely failed to read that field
+    (value is None) — not merely when it read a real 0.
+    survivalTime only comes from summary; playerRankInTeam comes from
+    blue-row geometry (Step 1).
     """
     return {
-        "kills":            detailed.get("kills", summary.get("kills", 0)),
-        "deaths":           detailed.get("deaths", 0),
-        # "assists":          detailed.get("assists", summary.get("assists", 0)),
-        "assists":          detailed.get("assists") or summary.get("assists", 0),
-        "damage":           detailed.get("damage", summary.get("damage", 0)),
-        "actualDamage":     detailed.get("actualDamage", 0),
-        "knockdown":        detailed.get("knockdown", 0),
-        "heal":             detailed.get("heal", 0),
-        "helpUp":           detailed.get("helpUp", 0),
-        "revival":          detailed.get("revival", summary.get("revival", 0)),
-        "survivalTime":     summary.get("survivalTime", 0),
-        "headShotRate":     detailed.get("headShotRate", 0.0),
-        "teamRank":         detailed.get("teamRank") or summary.get("teamRank", 0),
+        "kills":            _first_not_none(detailed.get("kills"), summary.get("kills")),
+        "deaths":           _first_not_none(detailed.get("deaths")),
+        "assists":          _first_not_none(detailed.get("assists"), summary.get("assists")),
+        "damage":           _first_not_none(detailed.get("damage"), summary.get("damage")),
+        "actualDamage":     _first_not_none(detailed.get("actualDamage")),
+        "knockdown":        _first_not_none(detailed.get("knockdown")),
+        "heal":             _first_not_none(detailed.get("heal")),
+        "helpUp":           _first_not_none(detailed.get("helpUp")),
+        "revival":          _first_not_none(detailed.get("revival"), summary.get("revival")),
+        "survivalTime":     _first_not_none(summary.get("survivalTime")),
+        "headShotRate":     _first_not_none(detailed.get("headShotRate"), default=0),
+        "teamRank":         _first_not_none(detailed.get("teamRank"), summary.get("teamRank")),
         "playerRankInTeam": player_rank,
     }

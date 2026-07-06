@@ -98,11 +98,30 @@ def _assign_to_columns(detections: list[dict],
                         columns: dict[str, int]) -> dict[str, str]:
     """
     For each detection, find the nearest column centre and assign it.
-    If two detections map to the same column, keep the higher-confidence one.
+
+    Each detailed-screen stat column has TWO lines of text stacked in the
+    row crop: the real value on top (e.g. "2") and a progress-bar percentage
+    underneath it (e.g. "25%"). Both can land close enough in x to the same
+    column centre to compete for it. Picking "whichever has higher OCR
+    confidence" (the old rule) is unreliable — the percentage text is often
+    read with equal or even slightly higher confidence than the real value
+    (e.g. "25%" at 0.95 vs "2" at 0.94), which silently replaces the real
+    stat with its percentage-bar text.
+
+    Fix, in order:
+      1. Never let a '%'-bearing detection win a column at all — none of
+         these columns (dmg, actual_damage, knockdown, heal, help_up,
+         revival) ever legitimately contains a '%'; that always belongs to
+         the secondary bar line beneath the value.
+      2. If there's still a genuine tie, prefer the topmost detection
+         (smallest cy) rather than the highest-confidence one, since the
+         value line is always above the percentage line in this layout —
+         a much more reliable signal here than OCR confidence.
     """
     assigned: dict[str, dict] = {}
     for det in detections:
-        if not det['text']:
+        text = det['text']
+        if not text or '%' in text:
             continue
         nearest = min(columns, key=lambda f: abs(columns[f] - det['cx']))
         dist = abs(columns[nearest] - det['cx'])
@@ -110,7 +129,7 @@ def _assign_to_columns(detections: list[dict],
         half_gap = _half_gap(nearest, columns)
         if dist > half_gap:
             continue
-        if nearest not in assigned or det['conf'] > assigned[nearest]['conf']:
+        if nearest not in assigned or det['cy'] < assigned[nearest]['cy']:
             assigned[nearest] = det
     return {f: d['text'] for f, d in assigned.items()}
 
@@ -283,18 +302,3 @@ def extract_fields(img: np.ndarray, screen_type: str,
         result['survival_time'] = _clean_survival_time(st_raw)
 
     return result
-
-
-# ── Flask integration example ───────────────────────────────────────────────
-# In your main.py, replace:
-#
-#   from field_extractor import extract_fields
-#
-# with:
-#
-#   from field_extractor_paddle import extract_fields, init_ocr
-#   ocr = init_ocr()   # ← add this at module level, after app = Flask(...)
-#
-# Then in the /extract route, pass ocr= to extract_fields:
-#
-#   raw = extract_fields(img, stype, cols, blue, ocr=ocr)
