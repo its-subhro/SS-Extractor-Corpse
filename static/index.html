@@ -1,0 +1,295 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Corpse OCR System</title>
+<style>
+  :root {
+    --bg: #0d1117;
+    --panel: #161b22;
+    --border: #30363d;
+    --accent: #ff4d4d;
+    --accent-soft: #ff4d4d22;
+    --text: #e6edf3;
+    --muted: #8b949e;
+    --good: #3fb950;
+    --warn: #d29922;
+    --bad: #f85149;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    min-height: 100vh;
+    background: radial-gradient(circle at top, #1b2230 0%, var(--bg) 60%);
+    color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    padding: 40px 16px 80px;
+  }
+  header { text-align: center; margin-bottom: 32px; }
+  h1 {
+    margin: 0;
+    font-size: 2.2rem;
+    letter-spacing: 1px;
+    color: var(--accent);
+    text-shadow: 0 0 18px var(--accent-soft);
+  }
+  header p { color: var(--muted); margin-top: 8px; font-size: 0.95rem; }
+
+  .card {
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 14px;
+    padding: 28px;
+    width: 100%;
+    max-width: 520px;
+    box-shadow: 0 8px 30px rgba(0,0,0,0.4);
+  }
+
+  .drop-row { display: flex; gap: 16px; flex-wrap: wrap; }
+  .drop {
+    flex: 1 1 200px;
+    border: 2px dashed var(--border);
+    border-radius: 10px;
+    padding: 18px 12px;
+    text-align: center;
+    cursor: pointer;
+    transition: border-color .2s, background .2s;
+    position: relative;
+  }
+  .drop:hover { border-color: var(--accent); background: var(--accent-soft); }
+  .drop.has-file { border-color: var(--good); }
+  .drop input { position: absolute; inset: 0; opacity: 0; cursor: pointer; }
+  .drop .label { font-weight: 600; }
+  .drop .filename { display: block; margin-top: 6px; font-size: 0.8rem; color: var(--muted); word-break: break-all; }
+
+  button[type="submit"] {
+    width: 100%;
+    margin-top: 20px;
+    padding: 12px;
+    border: none;
+    border-radius: 10px;
+    background: var(--accent);
+    color: #fff;
+    font-size: 1rem;
+    font-weight: 600;
+    cursor: pointer;
+    transition: opacity .15s, transform .1s;
+  }
+  button[type="submit"]:hover { opacity: 0.9; }
+  button[type="submit"]:active { transform: scale(0.98); }
+  button[type="submit"]:disabled { opacity: 0.5; cursor: not-allowed; }
+
+  .form-error {
+    margin-top: 14px;
+    color: var(--bad);
+    font-size: 0.88rem;
+    text-align: center;
+    display: none;
+  }
+
+  .status {
+    margin-top: 24px;
+    text-align: center;
+    color: var(--muted);
+    display: none;
+  }
+  .spinner {
+    width: 22px; height: 22px;
+    border: 3px solid var(--border);
+    border-top-color: var(--accent);
+    border-radius: 50%;
+    margin: 0 auto 10px;
+    animation: spin 0.8s linear infinite;
+  }
+  @keyframes spin { to { transform: rotate(360deg); } }
+
+  .banner {
+    margin-top: 24px;
+    width: 100%;
+    max-width: 520px;
+    border-radius: 10px;
+    padding: 14px 18px;
+    font-size: 0.9rem;
+    display: none;
+  }
+  .banner.error { background: #f8514922; border: 1px solid var(--bad); color: var(--bad); }
+  .banner.warning { background: #d2992222; border: 1px solid var(--warn); color: var(--warn); }
+
+  .results {
+    margin-top: 28px;
+    width: 100%;
+    max-width: 760px;
+    display: none;
+  }
+  .results h2 { text-align: center; margin-bottom: 18px; color: var(--text); }
+  .stat-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+    gap: 14px;
+  }
+  .stat {
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    padding: 16px;
+    text-align: center;
+  }
+  .stat .value { font-size: 1.6rem; font-weight: 700; color: var(--accent); }
+  .stat .label { margin-top: 4px; font-size: 0.78rem; color: var(--muted); text-transform: uppercase; letter-spacing: 0.5px; }
+</style>
+</head>
+<body>
+
+<header>
+  <h1>Corpse OCR System</h1>
+  <p>Upload your two Free Fire result screenshots to extract match stats</p>
+</header>
+
+<div class="card">
+  <form id="upload-form">
+    <div class="drop-row">
+      <label class="drop" id="drop-1">
+        <input type="file" name="image1" accept="image/*">
+        <span class="label">Screenshot 1</span>
+        <span class="filename" id="name-1">No file selected</span>
+      </label>
+      <label class="drop" id="drop-2">
+        <input type="file" name="image2" accept="image/*">
+        <span class="label">Screenshot 2</span>
+        <span class="filename" id="name-2">No file selected</span>
+      </label>
+    </div>
+    <div class="form-error" id="form-error">Please upload both screenshots.</div>
+    <button type="submit">Extract Stats</button>
+  </form>
+</div>
+
+<div class="status" id="status">
+  <div class="spinner"></div>
+  Running OCR on screenshots...
+</div>
+
+<div class="banner error" id="error-banner"></div>
+<div class="banner warning" id="warning-banner"></div>
+
+<div class="results" id="results">
+  <h2>Extracted Stats</h2>
+  <div class="stat-grid" id="stat-grid"></div>
+</div>
+
+<script>
+const STAT_LABELS = {
+  kills: "Kills",
+  deaths: "Deaths",
+  assists: "Assists",
+  damage: "Damage",
+  actualDamage: "Actual Damage",
+  knockdown: "Knockdowns",
+  heal: "Heal",
+  helpUp: "Help Up",
+  revival: "Revival",
+  survivalTime: "Survival (min)",
+  headShotRate: "Headshot Rate (%)",
+  teamRank: "Team Rank",
+  playerRankInTeam: "Rank In Team",
+};
+
+const form = document.getElementById("upload-form");
+const drops = [document.getElementById("drop-1"), document.getElementById("drop-2")];
+const names = [document.getElementById("name-1"), document.getElementById("name-2")];
+const formError = document.getElementById("form-error");
+const statusEl = document.getElementById("status");
+const errorBanner = document.getElementById("error-banner");
+const warningBanner = document.getElementById("warning-banner");
+const resultsEl = document.getElementById("results");
+const statGrid = document.getElementById("stat-grid");
+const submitBtn = form.querySelector("button[type=submit]");
+
+drops.forEach((drop, i) => {
+  const input = drop.querySelector("input");
+  input.addEventListener("change", () => {
+    if (input.files.length) {
+      names[i].textContent = input.files[0].name;
+      drop.classList.add("has-file");
+    } else {
+      names[i].textContent = "No file selected";
+      drop.classList.remove("has-file");
+    }
+  });
+});
+
+function resetOutputs() {
+  formError.style.display = "none";
+  statusEl.style.display = "none";
+  errorBanner.style.display = "none";
+  warningBanner.style.display = "none";
+  resultsEl.style.display = "none";
+}
+
+function renderStats(data) {
+  statGrid.innerHTML = "";
+  for (const [key, label] of Object.entries(STAT_LABELS)) {
+    if (!(key in data)) continue;
+    const card = document.createElement("div");
+    card.className = "stat";
+    card.innerHTML = `<div class="value">${data[key]}</div><div class="label">${label}</div>`;
+    statGrid.appendChild(card);
+  }
+  resultsEl.style.display = "block";
+}
+
+form.addEventListener("submit", async (e) => {
+  e.preventDefault();
+  resetOutputs();
+
+  const file1 = drops[0].querySelector("input").files[0];
+  const file2 = drops[1].querySelector("input").files[0];
+
+  if (!file1 || !file2) {
+    formError.style.display = "block";
+    return;
+  }
+
+  const formData = new FormData();
+  formData.append("images", file1);
+  formData.append("images", file2);
+
+  submitBtn.disabled = true;
+  statusEl.style.display = "block";
+
+  try {
+    const res = await fetch("/extract", { method: "POST", body: formData });
+    const data = await res.json();
+    statusEl.style.display = "none";
+
+    if (!res.ok) {
+      errorBanner.textContent = data.error || "Failed to extract data.";
+      if (data.details && data.details.length) {
+        errorBanner.textContent += " — " + data.details.join("; ");
+      }
+      errorBanner.style.display = "block";
+      return;
+    }
+
+    if (data.warnings && data.warnings.length) {
+      warningBanner.textContent = "Warnings: " + data.warnings.join("; ");
+      warningBanner.style.display = "block";
+    }
+
+    renderStats(data);
+  } catch (err) {
+    statusEl.style.display = "none";
+    errorBanner.textContent = "Network error: " + err.message;
+    errorBanner.style.display = "block";
+  } finally {
+    submitBtn.disabled = false;
+  }
+});
+</script>
+
+</body>
+</html>

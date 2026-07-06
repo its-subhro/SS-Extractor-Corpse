@@ -1,0 +1,19 @@
+[phases.setup]
+aptPkgs = ["tesseract-ocr", "libgl1", "libglib2.0-0"]
+
+[phases.build]
+# paddleocr pulls in paddlex[ocr-core], which hard-pins the non-headless
+# opencv-contrib-python (needs libGL.so.1) on top of our opencv-python-headless
+# pin — pip installs both, and whichever's files land last in site-packages
+# wins the `cv2` import. Force-reinstall the headless build at the same
+# version (--no-deps, --force-reinstall) so it deterministically overwrites
+# the GL-dependent one before anything imports cv2, instead of needing
+# libGL.so.1 to be resolvable at all.
+#
+# Then download PaddleOCR's model weights at build time so the deployed
+# container never needs network access to Hugging Face at runtime — avoids
+# cold-start latency and healthcheck timeouts on first boot.
+cmds = [
+    "pip install --no-deps --force-reinstall opencv-contrib-python-headless==4.10.0.84",
+    "python -c \"from field_extractor import init_ocr; init_ocr()\""
+]
