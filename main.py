@@ -3,8 +3,12 @@ Debug version of main.py - logs raw OCR per field to server console
 """
 import logging
 import os
+import secrets
+from functools import wraps
+
 import cv2
 import numpy as np
+from dotenv import load_dotenv
 from flask import Flask, jsonify, request
 
 from blue_row_detector import find_blue_row
@@ -12,13 +16,28 @@ from field_extractor import extract_fields, init_ocr, _paddle_scan_row
 from header_detector import get_column_map
 from parser import merge, parse_detailed, parse_summary
 
+load_dotenv()
+
 app = Flask(__name__)
 app.config["MAX_CONTENT_LENGTH"] = 20 * 1024 * 1024
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s  %(levelname)s  %(message)s")
 log = logging.getLogger(__name__)
 
+API_KEY = os.environ.get("API_KEY")
+
 ocr = init_ocr()
+
+
+def require_api_key(f):
+    @wraps(f)
+    def decorated(*args, **kwargs):
+        auth_header = request.headers.get("Authorization", "")
+        provided = auth_header[len("Bearer "):] if auth_header.startswith("Bearer ") else ""
+        if not API_KEY or not secrets.compare_digest(provided, API_KEY):
+            return jsonify({"error": "Unauthorized"}), 401
+        return f(*args, **kwargs)
+    return decorated
 
 
 def _load_image(file_storage) -> np.ndarray:
@@ -36,6 +55,7 @@ def index():
 
 
 @app.route("/extract", methods=["POST"])
+@require_api_key
 def extract():
     files = request.files.getlist("images")
     if not files:
@@ -78,53 +98,6 @@ def extract():
     if errors:
         result["warnings"] = errors
     return jsonify(result), 200
-
-
-@app.route("/debug", methods=["POST"])
-def debug():
-    files = request.files.getlist("images")
-    if not files:
-        return jsonify({"error": "No files uploaded."}), 400
-
-    output = []
-    for f in files:
-        try:
-            img = _load_image(f)
-            h, w = img.shape[:2]
-            blue  = find_blue_row(img)
-            stype, cols = get_column_map(img)
-            y_top = blue["y_top"]
-            y_bot = blue["y_bottom"]
-
-            # Show every raw PaddleOCR detection in the player row, before
-            # column assignment, so mis-assignments are easy to diagnose.
-            detections = _paddle_scan_row(img, y_top, y_bot, ocr)
-            row_detections = [
-                {
-                    "text": d["text"],
-                    "conf": round(d["conf"], 3),
-                    "cx":   round(d["cx"], 1),
-                    "cy":   round(d["cy"], 1),
-                }
-                for d in detections
-            ]
-
-            raw = extract_fields(img, stype, cols, blue, ocr=ocr) if stype != "unknown" else {}
-            output.append({
-                "file":           f.filename,
-                "size":           f"{w}x{h}",
-                "screen_type":    stype,
-                "player_rank":    blue["player_rank_in_team"],
-                "blue_row_y":     f"{y_top}-{y_bot}",
-                "columns":        {k: f"{v} ({v/w:.3f}w)" for k,v in sorted(cols.items(), key=lambda kv: kv[1])},
-                "raw_ocr":        raw,
-                "row_detections": row_detections,
-            })
-        except Exception as e:
-            output.append({"file": f.filename, "error": str(e)})
-
-    return jsonify(output), 200
-
 
 
 @app.route("/health", methods=["GET"])
