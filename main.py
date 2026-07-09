@@ -5,6 +5,8 @@ import logging
 import os
 import secrets
 from functools import wraps
+import urllib.request
+
 
 import cv2
 import numpy as np
@@ -48,6 +50,23 @@ def _load_image(file_storage) -> np.ndarray:
         raise ValueError(f"Could not decode image: {file_storage.filename!r}")
     return img
 
+def _load_image_from_url(url: str) -> np.ndarray:
+    try:
+        req = urllib.request.Request(
+            url,
+            headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/58.0.3029.110 Safari/537.3"}
+        )
+        with urllib.request.urlopen(req, timeout=15) as response:
+            data = response.read()
+        arr = np.frombuffer(data, dtype=np.uint8)
+        img = cv2.imdecode(arr, cv2.IMREAD_COLOR)
+        if img is None:
+            raise ValueError("Could not decode image bytes")
+        return img
+    except Exception as e:
+        raise ValueError(f"Failed to load image from URL: {url} (Error: {e})")
+
+
 
 @app.route("/", methods=["GET"])
 def index():
@@ -57,18 +76,36 @@ def index():
 @app.route("/extract", methods=["POST"])
 @require_api_key
 def extract():
+    # 1. Check for files first
     files = request.files.getlist("images")
+    files = [f for f in files if f.filename]
+
+    # 2. Check for URLs if no files
+    urls = []
     if not files:
-        return jsonify({"error": "No files uploaded."}), 400
+        data = request.get_json(silent=True) or {}
+        urls = data.get("images", [])
+        if not urls:
+            urls = request.values.getlist("images")
 
     detailed_raw = {}
     summary_raw  = {}
     player_rank  = 0
     errors       = []
 
-    for f in files:
+    items_to_process = []
+    if files:
+        for f in files:
+            items_to_process.append((f.filename, lambda file=f: _load_image(file)))
+    elif urls:
+        for url in urls:
+            items_to_process.append((url, lambda u=url: _load_image_from_url(u)))
+    else:
+        return jsonify({"error": "No images provided. Please upload files (multipart/form-data) or provide image URLs (JSON list or query parameter)."}), 400
+
+    for identifier, load_fn in items_to_process:
         try:
-            img = _load_image(f)
+            img = load_fn()
         except ValueError as e:
             errors.append(str(e)); continue
         try:
@@ -76,10 +113,10 @@ def extract():
             stype, cols = get_column_map(img)
             raw = extract_fields(img, stype, cols, blue, ocr=ocr) if stype != "unknown" else {}
             rank = blue["player_rank_in_team"]
-            log.info("FILE=%s screen=%s rank=%s raw=%s", f.filename, stype, rank, raw)
+            log.info("identifier=%s screen=%s rank=%s raw=%s", identifier, stype, rank, raw)
         except Exception as e:
-            log.exception("Error on %s", f.filename)
-            errors.append(f"{f.filename}: {e}"); continue
+            log.exception("Error processing %s", identifier)
+            errors.append(f"{identifier}: {e}"); continue
 
         if stype == "detailed":
             detailed_raw = raw; player_rank = rank
